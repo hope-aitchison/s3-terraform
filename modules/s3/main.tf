@@ -114,6 +114,7 @@ resource "aws_s3_bucket_policy" "example_bucket" {
             actions = [
                 "s3:GetObject",
                 "s3:PutObject",
+                "s3:ListBucket"
             ]
             
             resources = [
@@ -121,18 +122,6 @@ resource "aws_s3_bucket_policy" "example_bucket" {
                 "${aws_s3_bucket.example_bucket.arn}/*"
             ]
         }
-        # # denies all access
-        # # This ensures even misconfigured IAM policies cannot expose the bucket publicly
-        # {
-        #     Sid = "DenyPublicAccess"
-        #     Action = "s3:*"
-        #     Effect = "Deny"
-        #         Resource = [
-        #         aws_s3_bucket.example_bucket.arn,
-        #         "${aws_s3_bucket.example_bucket.arn}/*"
-        #     ]
-        #     Principal = "*"
-        # }
         ]
     })
 }
@@ -144,5 +133,115 @@ resource "aws_s3_bucket_ownership_controls" "example_bucket" {
 
   rule {
     object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+# Cross regional replication
+
+#  trust policy - who assumes the role
+#  s3 service assumes the role
+
+data "aws_iam_policy_document" "assume_role" {
+  statement {
+    effect = "Allow"
+
+    principals {
+      type        = "Service"
+      identifiers = ["s3.amazonaws.com"]
+    }
+
+    actions = ["sts:AssumeRole"]
+  }
+}
+
+resource "aws_iam_role" "replication" {
+  name               = "tf-iam-role-replication"
+  assume_role_policy = data.aws_iam_policy_document.assume_role.json
+}
+
+# permissions policy - what can it do
+
+data "aws_iam_policy_document" "replication" {
+  statement {
+    effect = "Allow"
+
+    actions = [
+      "s3:GetReplicationConfiguration",
+      "s3:ListBucket",
+    ]
+
+    resources = [aws_s3_bucket.source.arn]
+  }
+
+  statement {
+    effect = "Allow"
+
+    actions = [
+      "s3:GetObjectVersionForReplication",
+      "s3:GetObjectVersionAcl",
+      "s3:GetObjectVersionTagging",
+    ]
+
+    resources = ["${aws_s3_bucket.source.arn}/*"]
+  }
+
+  statement {
+    effect = "Allow"
+
+    actions = [
+      "s3:ReplicateObject",
+      "s3:ReplicateDelete",
+      "s3:ReplicateTags",
+    ]
+
+    resources = ["${aws_s3_bucket.destination.arn}/*"]
+  }
+}
+
+resource "aws_iam_policy" "replication" {
+  name   = "tf-iam-role-policy-replication-12345"
+  policy = data.aws_iam_policy_document.replication.json
+}
+
+resource "aws_iam_role_policy_attachment" "replication" {
+  role       = aws_iam_role.replication.name
+  policy_arn = aws_iam_policy.replication.arn
+}
+
+resource "aws_s3_bucket" "destination" {
+  bucket = "tf-test-bucket-destination-12345"
+}
+
+resource "aws_s3_bucket_versioning" "destination" {
+  bucket = aws_s3_bucket.destination.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# replicates bucket to a different region
+
+resource "aws_s3_bucket_replication_configuration" "replication" {
+  region = "eu-central-1"
+
+  # Must have bucket versioning enabled first
+  depends_on = [aws_s3_bucket_versioning.example_bucket]
+
+  role   = aws_iam_role.replication.arn
+  bucket = aws_s3_bucket.example_bucket.id
+
+  rule {
+    id = "examplerule"
+
+    filter {
+      prefix = "example"
+    }
+
+    status = "Enabled"
+
+    destination {
+      bucket        = aws_s3_bucket.destination.arn
+      storage_class = "STANDARD"
+    }
   }
 }
